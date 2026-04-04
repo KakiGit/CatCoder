@@ -17,8 +17,22 @@ export interface Session {
   duration: number;
 }
 
+export interface ToolCall {
+  name: string;
+  status: string;
+  title?: string;
+  input_summary?: string;
+}
+
+export interface TokenUsage {
+  input: number;
+  output: number;
+  reasoning: number;
+}
+
 export interface OpencodeInteraction {
   timestamp: string;
+  assistant_timestamp?: string;
   request: {
     prompt: string;
     context: Record<string, unknown>;
@@ -26,6 +40,9 @@ export interface OpencodeInteraction {
   response: {
     content: string;
     code_changes: string | null;
+    reasoning?: string;
+    tool_calls?: ToolCall[];
+    tokens?: TokenUsage;
   };
 }
 

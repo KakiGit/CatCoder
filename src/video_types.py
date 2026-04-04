@@ -17,6 +17,13 @@ class VideoFrame(BaseModel):
     frame_number: int
 
 
+class RecordingGap(BaseModel):
+    start_time: datetime
+    end_time: Optional[datetime] = None
+    duration: float = 0.0
+    reconnect_attempts: int = 0
+
+
 class VideoRecording(BaseModel):
     session_id: str
     start_time: datetime
@@ -25,3 +32,4 @@ class VideoRecording(BaseModel):
     frame_count: int = 0
     duration: float = 0.0
     pre_buffer_seconds: float = 0.0
+    recording_gaps: list[RecordingGap] = []

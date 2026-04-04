@@ -32,6 +32,12 @@ class VideoBuffer:
         with self._lock:
             return list(self._buffer)
 
+    def get_last_frame(self) -> Optional[np.ndarray]:
+        with self._lock:
+            if len(self._buffer) > 0:
+                return self._buffer[-1][0]
+            return None
+
     def clear(self):
         with self._lock:
             self._buffer.clear()

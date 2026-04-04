@@ -4,10 +4,14 @@
 #include <WiFiClient.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
-
-WebServer server(80);
+#include <esp_http_server.h>
+#include <Preferences.h>
 
 static const char* TAG = "CameraWebServer";
+static Preferences preferences;
+
+static bool camera_initialized = false;
+static bool led_state = false;
 
 typedef struct {
         httpd_req_t *req;
@@ -48,7 +52,7 @@ static esp_err_t stream_handler(httpd_req_t *req){
     esp_err_t res = ESP_OK;
     size_t _jpg_buf_len = 0;
     uint8_t * _jpg_buf = NULL;
-    char * part_buf[64];
+    char * part_buf[128];
 
     res = httpd_resp_set_type(req, STREAM_CONTENT_TYPE);
     if(res != ESP_OK){
@@ -79,7 +83,7 @@ static esp_err_t stream_handler(httpd_req_t *req){
         }
 
         if(res == ESP_OK){
-            size_t hlen = snprintf((char *)part_buf, 64, STREAM_PART, _jpg_buf_len);
+            size_t hlen = snprintf((char *)part_buf, 128, STREAM_PART, _jpg_buf_len);
             res = httpd_resp_send_chunk(req, (const char *)part_buf, hlen);
         }
         if(res == ESP_OK){
@@ -124,6 +128,40 @@ static esp_err_t status_handler(httpd_req_t *req){
     return httpd_resp_send(req, json_response, strlen(json_response));
 }
 
+static esp_err_t led_handler(httpd_req_t *req){
+    led_state = !led_state;
+    digitalWrite(LED_GPIO_NUM, led_state ? HIGH : LOW);
+
+    static char json_response[32];
+    snprintf(json_response, sizeof(json_response), "{\"led\":%s}", led_state ? "true" : "false");
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    return httpd_resp_send(req, json_response, strlen(json_response));
+}
+
+static const uint8_t index_html[] = R"rawliteral(
+<!DOCTYPE html>
+<html>
+<head>
+    <title>ESP32-CAM</title>
+    <style>
+        body { font-family: Arial; text-align: center; margin: 20px; }
+        img { max-width: 100%; height: auto; }
+        a { display: inline-block; margin: 10px; padding: 10px 20px; background: #007bff; color: white; text-decoration: none; border-radius: 5px; }
+    </style>
+</head>
+<body>
+    <h1>ESP32-CAM</h1>
+    <img src="/stream" alt="Camera Stream">
+    <p><a href="/capture">Capture Snapshot</a></p>
+    <p><a href="/status">Status</a></p>
+</body>
+</html>
+)rawliteral";
+
+static const size_t index_html_len = sizeof(index_html) - 1;
+
 static esp_err_t index_handler(httpd_req_t *req){
     httpd_resp_set_type(req, "text/html");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
@@ -166,12 +204,20 @@ void startCameraServer(){
         .user_ctx  = NULL
     };
 
+    httpd_uri_t led_uri = {
+        .uri       = "/led",
+        .method    = HTTP_GET,
+        .handler   = led_handler,
+        .user_ctx  = NULL
+    };
+
     Serial.printf("Starting web server on port: '%d'\n", config.server_port);
     if (httpd_start(&stream_httpd, &config) == ESP_OK) {
         httpd_register_uri_handler(stream_httpd, &index_uri);
         httpd_register_uri_handler(stream_httpd, &capture_uri);
         httpd_register_uri_handler(stream_httpd, &status_uri);
         httpd_register_uri_handler(stream_httpd, &stream_uri);
+        httpd_register_uri_handler(stream_httpd, &led_uri);
     }
 
     Serial.printf("Camera server started on port 81\n");
@@ -199,23 +245,25 @@ void setup() {
     config.pin_pclk = PCLK_GPIO_NUM;
     config.pin_vsync = VSYNC_GPIO_NUM;
     config.pin_href = HREF_GPIO_NUM;
-    config.pin_sscb_sda = SIOD_GPIO_NUM;
-    config.pin_sscb_scl = SIOC_GPIO_NUM;
+    config.pin_sccb_sda = SIOD_GPIO_NUM;
+    config.pin_sccb_scl = SIOC_GPIO_NUM;
     config.pin_pwdn = PWDN_GPIO_NUM;
     config.pin_reset = RESET_GPIO_NUM;
     config.xclk_freq_hz = 20000000;
-    config.frame_size = FRAMESIZE_VGA;
+    config.frame_size = FRAMESIZE_QVGA;
     config.pixel_format = PIXFORMAT_JPEG;
     config.grab_mode = CAMERA_GRAB_LATEST;
-    config.fb_location = CAMERA_FB_IN_PSRAM;
+    config.fb_location = CAMERA_FB_IN_DRAM;
     config.jpeg_quality = 12;
-    config.fb_count = 2;
+    config.fb_count = 1;
 
     esp_err_t err = esp_camera_init(&config);
     if (err != ESP_OK) {
         Serial.printf("Camera init failed with error 0x%x", err);
+        camera_initialized = false;
         return;
     }
+    camera_initialized = true;
 
     sensor_t * s = esp_camera_sensor_get();
     if (s->id.PID == OV3660_PID) {
@@ -223,22 +271,36 @@ void setup() {
         s->set_brightness(s, 1);
         s->set_saturation(s, -2);
     }
-    s->set_framesize(s, FRAMESIZE_VGA);
+    s->set_framesize(s, FRAMESIZE_QVGA);
 
-    WiFi.begin();
-    
-    Serial.print("Waiting for WiFi configuration");
-    int attempts = 0;
-    while (WiFi.status() != WL_CONNECTED && attempts < 20) {
-        delay(500);
-        Serial.print(".");
-        attempts++;
+    preferences.begin("wifi-config", true);
+    String saved_ssid = preferences.getString("ssid", "");
+    String saved_password = preferences.getString("password", "");
+    preferences.end();
+
+    bool has_credentials = saved_ssid.length() > 0;
+
+    if (has_credentials) {
+        Serial.printf("Found saved WiFi credentials for: %s\n", saved_ssid.c_str());
+        WiFi.mode(WIFI_STA);
+        WiFi.begin(saved_ssid.c_str(), saved_password.c_str());
+
+        Serial.print("Connecting to WiFi");
+        int attempts = 0;
+        while (WiFi.status() != WL_CONNECTED && attempts < 20) {
+            delay(500);
+            Serial.print(".");
+            attempts++;
+        }
     }
-    
+
     if (WiFi.status() != WL_CONNECTED) {
-        Serial.println("\nWiFi not configured. Use configure.py to set credentials.");
+        if (has_credentials) {
+            Serial.println("\nFailed to connect to saved WiFi");
+        }
+        Serial.println("WiFi not configured. Use configure.py to set credentials.");
         Serial.println("Entering configuration mode...");
-        
+
         WiFi.mode(WIFI_AP);
         WiFi.softAP("ESP32-CAM-Setup", "configure");
         Serial.println("AP started: ESP32-CAM-Setup (password: configure)");
@@ -247,7 +309,7 @@ void setup() {
         Serial.println("");
         Serial.println("WiFi connected");
         startCameraServer();
-        
+
         Serial.print("Camera Ready! Use 'http://");
         Serial.print(WiFi.localIP());
         Serial.println(":81' to connect");
@@ -257,21 +319,119 @@ void setup() {
     digitalWrite(LED_GPIO_NUM, LOW);
 }
 
-void loop() {
+bool parseConfig(String cmd, String &ssid, String &password) {
+    if (!cmd.startsWith("CONFIG:")) return false;
+
+    String json = cmd.substring(7);
+
+    int ssidStart = json.indexOf("\"ssid\":\"");
+    if (ssidStart < 0) return false;
+    ssidStart += 8;
+    int ssidEnd = json.indexOf("\"", ssidStart);
+    if (ssidEnd < 0) return false;
+    ssid = json.substring(ssidStart, ssidEnd);
+
+    int passStart = json.indexOf("\"password\":\"");
+    if (passStart < 0) return false;
+    passStart += 12;
+    int passEnd = json.indexOf("\"", passStart);
+    if (passEnd < 0) return false;
+    password = json.substring(passStart, passEnd);
+
+    return ssid.length() > 0;
+}
+
+void handleConfig(String ssid, String password) {
+    Serial.println("OK");
+
+    preferences.begin("wifi-config", false);
+    preferences.putString("ssid", ssid);
+    preferences.putString("password", password);
+    preferences.end();
+    Serial.println("WiFi credentials saved to flash");
+
+    if (!camera_initialized) {
+        Serial.println("Camera not initialized, retrying...");
+        camera_config_t config;
+        config.ledc_channel = LEDC_CHANNEL_0;
+        config.ledc_timer = LEDC_TIMER_0;
+        config.pin_d0 = Y2_GPIO_NUM;
+        config.pin_d1 = Y3_GPIO_NUM;
+        config.pin_d2 = Y4_GPIO_NUM;
+        config.pin_d3 = Y5_GPIO_NUM;
+        config.pin_d4 = Y6_GPIO_NUM;
+        config.pin_d5 = Y7_GPIO_NUM;
+        config.pin_d6 = Y8_GPIO_NUM;
+        config.pin_d7 = Y9_GPIO_NUM;
+        config.pin_xclk = XCLK_GPIO_NUM;
+        config.pin_pclk = PCLK_GPIO_NUM;
+        config.pin_vsync = VSYNC_GPIO_NUM;
+        config.pin_href = HREF_GPIO_NUM;
+        config.pin_sccb_sda = SIOD_GPIO_NUM;
+        config.pin_sccb_scl = SIOC_GPIO_NUM;
+        config.pin_pwdn = PWDN_GPIO_NUM;
+        config.pin_reset = RESET_GPIO_NUM;
+        config.xclk_freq_hz = 20000000;
+        config.frame_size = FRAMESIZE_QVGA;
+        config.pixel_format = PIXFORMAT_JPEG;
+        config.grab_mode = CAMERA_GRAB_LATEST;
+        config.fb_location = CAMERA_FB_IN_DRAM;
+        config.jpeg_quality = 12;
+        config.fb_count = 1;
+
+        esp_err_t err = esp_camera_init(&config);
+        if (err != ESP_OK) {
+            Serial.printf("Camera init failed: 0x%x\n", err);
+        } else {
+            camera_initialized = true;
+            Serial.println("Camera initialized successfully");
+        }
+    }
+
+    Serial.printf("Connecting to %s...\n", ssid.c_str());
+
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(ssid.c_str(), password.c_str());
+
+    int attempts = 0;
+    while (WiFi.status() != WL_CONNECTED && attempts < 30) {
+        delay(500);
+        Serial.print(".");
+        attempts++;
+    }
+
     if (WiFi.status() == WL_CONNECTED) {
-        if (Serial.available()) {
-            String cmd = Serial.readStringUntil('\n');
-            cmd.trim();
-            
+        Serial.println("\nWiFi connected");
+        if (camera_initialized) {
+            startCameraServer();
+            Serial.printf("Camera Ready! Use 'http://%s:81' to connect\n", WiFi.localIP().toString().c_str());
+        } else {
+            Serial.println("Camera not available - check hardware");
+        }
+    } else {
+        Serial.println("\nWiFi connection failed");
+    }
+}
+
+void loop() {
+    if (Serial.available()) {
+        String cmd = Serial.readStringUntil('\n');
+        cmd.trim();
+
+        if (cmd.startsWith("CONFIG:")) {
+            String ssid, password;
+            if (parseConfig(cmd, ssid, password)) {
+                handleConfig(ssid, password);
+            } else {
+                Serial.println("ERROR: Invalid config format");
+            }
+        } else if (WiFi.status() == WL_CONNECTED) {
             if (cmd.startsWith("GET_IP")) {
                 Serial.println(WiFi.localIP().toString());
             } else if (cmd.startsWith("GET_STATUS")) {
-                Serial.printf("{\"ip\":\"%s\",\"rssi\":%d}\n", 
+                Serial.printf("{\"ip\":\"%s\",\"rssi\":%d}\n",
                     WiFi.localIP().toString().c_str(), WiFi.RSSI());
             }
         }
     }
-    
-    digitalWrite(LED_GPIO_NUM, !digitalRead(LED_GPIO_NUM));
-    delay(1000);
 }

@@ -65,7 +65,7 @@ upload_firmware() {
     info "Make sure GPIO0 is connected to GND for flashing mode!"
     sleep 2
     
-    if arduino-cli upload -p "$port" --fqbn "$FQBN" "$SKETCH" --baud "$BAUD"; then
+    if arduino-cli upload -p "$port" --fqbn "$FQBN" "$SKETCH" --upload-property upload.speed="$BAUD"; then
         info "Upload successful!"
     else
         error "Upload failed. Check connections and try again."

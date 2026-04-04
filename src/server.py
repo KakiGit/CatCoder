@@ -6,9 +6,13 @@ from typing import Optional
 from pathlib import Path
 import json
 import logging
+import asyncio
 import aiohttp
+import cv2
+from datetime import datetime
 
 from src.config import get_config
+from src.video_types import VideoState
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +36,7 @@ class ConfigResponse(BaseModel):
     esp32cam_host: str
 
 
-def create_app(workspace, session_manager):
+def create_app(workspace, session_manager, video_recorder=None):
     app = FastAPI(title="Button Coder Server", version="0.1.0")
     config = get_config()
 
@@ -87,6 +91,17 @@ def create_app(workspace, session_manager):
         metadata = workspace.get_session_metadata(session_id)
         if not metadata:
             raise HTTPException(status_code=404, detail="Session not found")
+
+        if "duration" not in metadata or metadata["duration"] is None:
+            start_time = metadata.get("start_time")
+            end_time = metadata.get("end_time")
+            if start_time and end_time:
+                start = datetime.fromisoformat(start_time)
+                end = datetime.fromisoformat(end_time)
+                metadata["duration"] = (end - start).total_seconds()
+            else:
+                metadata["duration"] = 0
+
         return metadata
 
     @app.get("/api/sessions/{session_id}/video")
@@ -138,24 +153,52 @@ def create_app(workspace, session_manager):
 
     @app.get("/api/stream")
     async def proxy_stream():
+        if not video_recorder:
+            raise HTTPException(status_code=503, detail="Video recorder not available")
+
         async def stream_generator():
-            try:
-                async with aiohttp.ClientSession() as client:
-                    async with client.get(config.esp32cam.stream_url) as resp:
-                        if resp.status != 200:
-                            raise HTTPException(
-                                status_code=503, detail="Stream unavailable"
-                            )
-                        async for chunk in resp.content.iter_chunked(1024):
-                            yield chunk
-            except aiohttp.ClientError as e:
-                logger.error(f"Stream proxy error: {e}")
-                raise HTTPException(status_code=503, detail="Stream unavailable")
+            while True:
+                last_frame = video_recorder.buffer.get_last_frame()
+                if last_frame is not None:
+                    success, buffer = cv2.imencode(".jpg", last_frame)
+                    if success:
+                        yield (
+                            b"--frame\r\n"
+                            b"Content-Type: image/jpeg\r\n\r\n"
+                            + buffer.tobytes()
+                            + b"\r\n"
+                        )
+                await asyncio.sleep(0.033)  # ~30 fps
 
         return StreamingResponse(
             stream_generator(),
             media_type="multipart/x-mixed-replace; boundary=frame",
         )
+
+    @app.api_route("/api/stream", methods=["HEAD"])
+    async def check_stream():
+        if video_recorder:
+            logger.info(f"Video recorder state: {video_recorder.get_state()}")
+        if video_recorder and video_recorder.get_state() == VideoState.BUFFERING:
+            return {"status": "ok"}
+        try:
+            async with aiohttp.ClientSession() as client:
+                timeout = aiohttp.ClientTimeout(total=3, sock_read=1)
+                async with client.get(
+                    config.esp32cam.stream_url, timeout=timeout
+                ) as resp:
+                    if resp.status != 200:
+                        raise HTTPException(
+                            status_code=503, detail="Stream unavailable"
+                        )
+                    await resp.content.read(100)
+                    return {"status": "ok"}
+        except asyncio.TimeoutError:
+            logger.error("Stream check timeout")
+            raise HTTPException(status_code=503, detail="Stream timeout")
+        except aiohttp.ClientError as e:
+            logger.error(f"Stream check error: {e}")
+            raise HTTPException(status_code=503, detail="Stream unavailable")
 
     @app.get("/health")
     async def health():

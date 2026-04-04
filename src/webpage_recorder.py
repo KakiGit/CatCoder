@@ -6,13 +6,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import cv2
+import numpy as np
 from playwright.async_api import async_playwright, Page, Browser, Playwright
 
 from src.webpage_types import WebpageState, WebpageRecording, WebpageFrame
 from src.config import get_config
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from src.events import EventEmitter
+    from src.session_logger import SessionLogger
 
 logger = logging.getLogger(__name__)
 
@@ -23,10 +27,17 @@ EVENT_SESSION_END = "session_end"
 class WebpageRecorder:
     """Records webpage screenshots during sessions."""
 
-    def __init__(self, event_emitter: "EventEmitter | None" = None, workspace=None):
+    def __init__(
+        self,
+        event_emitter: "EventEmitter | None" = None,
+        workspace=None,
+        session_logger: "SessionLogger | None" = None,
+        auto_subscribe: bool = False,
+    ):
         self.config = get_config()
         self.event_emitter = event_emitter
         self.workspace = workspace
+        self.session_logger = session_logger
 
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
@@ -37,7 +48,7 @@ class WebpageRecorder:
         self._record_task: asyncio.Task | None = None
         self._frame_number = 0
 
-        if event_emitter:
+        if event_emitter and auto_subscribe:
             event_emitter.on(EVENT_SESSION_START, self.on_session_start)
             event_emitter.on(EVENT_SESSION_END, self.on_session_end)
 
@@ -76,6 +87,9 @@ class WebpageRecorder:
         if not self._page:
             raise RuntimeError("Recorder not initialized")
 
+        if not url.startswith(("http://", "https://", "file://")):
+            url = f"http://{url}"
+
         await self._page.goto(url, wait_until="networkidle")
         logger.info(f"Loaded page: {url}")
 
@@ -112,6 +126,11 @@ class WebpageRecorder:
 
         logger.info(f"Started webpage recording: {session.id}")
 
+        if self.session_logger:
+            self.session_logger.log_webpage_event(
+                session.id, "Recording started", f"Output directory: {webpage_dir}"
+            )
+
     async def on_session_end(self, session):
         """Handle session end - stop recording."""
         self.state = WebpageState.STOPPING
@@ -130,6 +149,14 @@ class WebpageRecorder:
                 f"Stopped webpage recording: {self.current_recording.frame_count} frames"
             )
 
+            if self.session_logger:
+                self.session_logger.log_webpage_event(
+                    session.id,
+                    "Recording stopped",
+                    f"Total frames: {self.current_recording.frame_count}, "
+                    f"Output directory: {self.current_recording.output_dir}",
+                )
+
         self.current_recording = None
         self.state = WebpageState.IDLE
 
@@ -143,6 +170,21 @@ class WebpageRecorder:
             await self._capture_frame()
             raise
 
+    def _create_blank_image(self, filepath: Path):
+        """Create a blank placeholder image when page is unavailable."""
+        width = self.config.webpage_recorder.viewport_width
+        height = self.config.webpage_recorder.viewport_height
+
+        blank_image = np.zeros((height, width, 3), dtype=np.uint8)
+        blank_image[:] = (42, 42, 42)  # Dark gray background (#2a2a2a)
+
+        if filepath.suffix.lower() == ".png":
+            cv2.imwrite(str(filepath), blank_image, [cv2.IMWRITE_PNG_COMPRESSION, 9])
+        else:
+            cv2.imwrite(str(filepath), blank_image)
+
+        logger.debug(f"Created blank placeholder: {filepath}")
+
     async def _capture_frame(self):
         """Capture a single screenshot."""
         if not self._page or not self.current_recording:
@@ -155,7 +197,28 @@ class WebpageRecorder:
         )
         filepath = self.current_recording.output_dir / filename
 
-        await self._page.screenshot(path=str(filepath))
+        try:
+            await self._page.reload()
+            await asyncio.sleep(10)
+            await self._page.screenshot(path=str(filepath))
+            logger.debug(f"Captured frame {frame_number}")
+
+            if self.session_logger:
+                self.session_logger.log_webpage_event(
+                    self.current_recording.session_id,
+                    "Frame captured",
+                    f"Frame #{frame_number}, File: {filename}",
+                )
+        except Exception as e:
+            logger.warning(f"Failed to capture screenshot, using blank image: {e}")
+            self._create_blank_image(filepath)
+
+            if self.session_logger:
+                self.session_logger.log_warning(
+                    self.current_recording.session_id,
+                    "Webpage recorder",
+                    f"Failed to capture frame #{frame_number}, used blank placeholder: {str(e)}",
+                )
 
         code_hash = None
         try:
@@ -173,8 +236,6 @@ class WebpageRecorder:
 
         self.current_recording.frames.append(frame)
         self._frame_number += 1
-
-        logger.debug(f"Captured frame {frame_number}")
 
     async def _save_timeline(self):
         """Save the timeline JSON."""

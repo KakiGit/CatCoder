@@ -14,9 +14,11 @@ class PromptBuilder:
         previous_prompts: Optional[list[str]] = None,
     ) -> str:
         button_config = self.config.buttons.get(event.button_id, None)
-        meaning = button_config.meaning if button_config else "unknown"
+        message = "unknown"
+        if button_config and event.action.value in button_config.actions:
+            message = button_config.actions[event.action.value].message
 
-        base_prompt = self._get_base_prompt(meaning, event.action)
+        base_prompt = self._get_base_prompt(message, event.action)
 
         if current_code:
             base_prompt += f"\n\nCurrent webpage code:\n```html\n{current_code}\n```"
@@ -58,5 +60,5 @@ class PromptBuilder:
 
         return prompts.get(meaning, {}).get(
             action,
-            f"The creature pressed {meaning} with action {action}. Interpret and act accordingly.",
+            f"The creature pressed button with meaning '{meaning}'. Interpret and act accordingly.",
         )

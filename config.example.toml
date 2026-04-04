@@ -43,15 +43,18 @@ meaning = "confirm"
 audio = "confirm.mp3"
 
 [opencode]
-api_url = "http://localhost:3000"     # OpenCode API endpoint
+api_url = "http://localhost:4096"           # OpenCode API endpoint (opencode serve default port)
+working_folder = "~/button_coder_side_effect"  # Folder opencode works on (server must be started here)
 max_concurrent_sessions = 1            # Queue processing (serial)
 timeout = 120                          # Seconds per prompt
 retry_attempts = 3                    # Number of retry attempts on failure
+max_queued_prompts = 2                # Max prompts queued globally
 
 [session]
 timeout_seconds = 30                   # End session after 30s of no button presses
 date_format = "%Y%m%d%H%M%S"           # Date format for session IDs
 max_sessions = 100                     # Maximum sessions before cleanup
+max_prompts_per_session = 3            # Max prompts per single session
 
 [remotion]
 output_dir = "./remotion-videos"       # Output directory for rendered videos
@@ -59,5 +62,6 @@ fps = 30                               # Frames per second for video output
 resolution = [1920, 1080]              # Video resolution [width, height]
 
 [webpage_recorder]
+url = ""                               # URL to record during sessions (empty = skip recording)
 interval = 1                           # Screenshot interval in seconds
 output_format = "png"                  # Screenshot format (png, jpeg)

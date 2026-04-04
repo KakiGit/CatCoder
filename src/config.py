@@ -41,22 +41,29 @@ class AudioConfig(BaseModel):
     default_sound: str = "default.mp3"
 
 
-class ButtonConfig(BaseModel):
-    meaning: str
+class ButtonActionConfig(BaseModel):
     audio: str
+    message: str
+
+
+class ButtonConfig(BaseModel):
+    actions: dict[str, ButtonActionConfig] = Field(default_factory=dict)
 
 
 class OpencodeConfig(BaseModel):
-    api_url: str = "http://localhost:3000"
+    api_url: str = "http://localhost:4096"
+    working_folder: str = "~/button_coder_side_effect"
     max_concurrent_sessions: int = 1
     timeout: int = 120
     retry_attempts: int = 3
+    max_queued_prompts: int = 2
 
 
 class SessionConfig(BaseModel):
     timeout_seconds: int = 30
     date_format: str = "%Y%m%d%H%M%S"
     max_sessions: int = 100
+    max_prompts_per_session: int = 3
 
 
 class RemotionConfig(BaseModel):
@@ -66,6 +73,7 @@ class RemotionConfig(BaseModel):
 
 
 class WebpageRecorderConfig(BaseModel):
+    url: str = ""
     interval: int = 1
     output_format: str = "png"
     viewport_width: int = 1280

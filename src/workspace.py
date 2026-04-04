@@ -5,6 +5,7 @@ import aiofiles
 import shutil
 import logging
 import json
+import datetime
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +29,11 @@ class Workspace:
         session_dir = self.root / session.id
         metadata_path = session_dir / "metadata.json"
 
+        data = session.model_dump()
+        data["duration"] = session.duration
+
         async with aiofiles.open(metadata_path, "w") as f:
-            await f.write(session.model_dump_json(indent=2))
+            await f.write(json.dumps(data, indent=2, default=str))
 
         logger.info(f"Saved session metadata: {metadata_path}")
 

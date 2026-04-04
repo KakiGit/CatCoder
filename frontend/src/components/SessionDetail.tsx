@@ -2,10 +2,10 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useSessions } from '../hooks/useSessions';
 import { RemotionPlayer } from './RemotionPlayer';
 import { fetchOpencodeLog, fetchWebpageTimeline, getVideoUrl, getWebpageFrameUrl } from '../api/client';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import type { OpencodeInteraction, WebpageTimeline } from '../types/session';
-import { ArrowLeft, Clock, MousePointer, Video, Code } from 'lucide-react';
-import { formatDistanceToNow, format } from 'date-fns';
+import { ArrowLeft, Clock, MousePointer, Video, Code, Download } from 'lucide-react';
+import { format } from 'date-fns';
 
 export function SessionDetail() {
   const { id } = useParams<{ id: string }>();
@@ -27,6 +27,16 @@ export function SessionDetail() {
         .catch(() => setTimeline(null));
     }
   }, [id]);
+
+  const videoDuration = useMemo(() => {
+    if (!session || opencode.length === 0) return session?.duration || 10;
+    const sessionStart = new Date(session.start_time).getTime();
+    const lastInteraction = opencode[opencode.length - 1];
+    const endTime = lastInteraction.assistant_timestamp || lastInteraction.timestamp;
+    const lastInteractionTime = new Date(endTime).getTime();
+    const relativeDuration = (lastInteractionTime - sessionStart) / 1000 + 5;
+    return Math.max(relativeDuration, 10);
+  }, [session, opencode]);
 
   if (loading) {
     return (
@@ -55,20 +65,30 @@ export function SessionDetail() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-4">
-        <button
-          onClick={() => navigate('/')}
-          className="p-2 hover:bg-gray-700 rounded text-gray-400 hover:text-white"
-        >
-          <ArrowLeft className="w-5 h-5" />
-        </button>
-        <div>
-          <h1 className="text-2xl font-bold text-white">{session.id}</h1>
-          <div className="text-sm text-gray-400">
-            {format(startTime, 'PPpp')}
-            {endTime && ` - ${format(endTime, 'PPpp')}`}
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-4">
+          <button
+            onClick={() => navigate('/')}
+            className="p-2 hover:bg-gray-700 rounded text-gray-400 hover:text-white"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div>
+            <h1 className="text-2xl font-bold text-white">{session.id}</h1>
+            <div className="text-sm text-gray-400">
+              {format(startTime, 'PPpp')}
+              {endTime && ` - ${format(endTime, 'PPpp')}`}
+            </div>
           </div>
         </div>
+        <a
+          href={getVideoUrl(session.id)}
+          download
+          className="flex items-center gap-2 px-4 py-2 bg-blue-500 hover:bg-blue-600 text-white rounded transition-colors"
+        >
+          <Download className="w-4 h-4" />
+          Download Video
+        </a>
       </div>
 
       <div className="flex gap-4 text-sm">
@@ -116,7 +136,14 @@ export function SessionDetail() {
                 className="w-full rounded-lg bg-black"
               />
             ) : (
-              <RemotionPlayer sessionId={session.id} />
+              <RemotionPlayer
+                sessionId={session.id}
+                videoUrl={getVideoUrl(session.id)}
+                webpageFrames={timeline?.frames || []}
+                opencodeLog={opencode}
+                durationInSeconds={videoDuration}
+                sessionStartTime={session.start_time}
+              />
             )
           ) : (
             <div className="grid grid-cols-3 gap-2 max-h-96 overflow-auto">
@@ -185,6 +212,17 @@ export function SessionDetail() {
                       <div className="text-sm text-gray-300 mt-1">
                         {interaction.request.prompt}
                       </div>
+                      {interaction.response.reasoning && (
+                        <>
+                          <div className="text-sm font-medium text-purple-400 mt-2">
+                            💭 Thinking:
+                          </div>
+                          <div className="text-sm text-gray-400 mt-1 whitespace-pre-wrap italic">
+                            {interaction.response.reasoning.slice(0, 300)}
+                            {interaction.response.reasoning.length > 300 && '...'}
+                          </div>
+                        </>
+                      )}
                       {interaction.response.content && (
                         <>
                           <div className="text-sm font-medium text-green-400 mt-2">

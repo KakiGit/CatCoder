@@ -21,8 +21,8 @@
 
 #define LED_GPIO_NUM       4
 
-#define STREAM_BOUNDARY "123456789000000000000987654321"
-#define STREAM_PART "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n"
+#define STREAM_BOUNDARY "frame"
+#define STREAM_PART "\r\n--" STREAM_BOUNDARY "\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n"
 #define STREAM_CONTENT_TYPE "multipart/x-mixed-replace;boundary=" STREAM_BOUNDARY
 
 #endif

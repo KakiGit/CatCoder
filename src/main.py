@@ -11,10 +11,12 @@ from src.audio_player import AudioPlayer
 from src.workspace import Workspace
 from src.server import create_app
 from src.video_recorder import VideoRecorder
+from src.webpage_recorder import WebpageRecorder
 from src.opencode_client import OpencodeClient
 from src.prompt_queue import PromptQueue
 from src.prompt_builder import PromptBuilder
 from src.opencode_types import OpencodeRequest
+from src.session_logger import SessionLogger
 import asyncio
 import uvicorn
 import logging
@@ -34,23 +36,29 @@ async def main():
     event_emitter = EventEmitter()
     workspace = Workspace()
     audio_player = AudioPlayer()
-    session_manager = SessionManager(event_emitter, workspace)
+    prompt_queue = PromptQueue(workspace, session_logger=None)
+    session_manager = SessionManager(event_emitter, workspace, prompt_queue)
     button_handler = ButtonHandler(event_emitter)
-    video_recorder = VideoRecorder(event_emitter, workspace)
-    prompt_queue = PromptQueue(workspace)
+    session_logger = SessionLogger(event_emitter, workspace)
+    video_recorder = VideoRecorder(event_emitter, workspace, session_logger)
+    webpage_recorder = WebpageRecorder(event_emitter, workspace, session_logger)
+    prompt_queue._session_logger = session_logger
     prompt_builder = PromptBuilder()
 
     async def on_button_press(event):
-        audio_player.play(event.button_id)
+        audio_player.play(event.button_id, event.action)
 
     async def handle_button_for_opencode(event):
         if not session_manager.current_session:
+            logger.warning(f"Ignoring button event - no active session")
+            return
+
+        if not event.session_id:
+            logger.warning(f"Ignoring button event - no session_id attached")
             return
 
         current_code = ""
-        previous_prompts = prompt_queue.get_previous_prompts(
-            session_manager.current_session.id
-        )
+        previous_prompts = prompt_queue.get_previous_prompts(event.session_id)
 
         prompt = prompt_builder.build_prompt(event, current_code, previous_prompts)
 
@@ -59,18 +67,44 @@ async def main():
             context={
                 "button_id": event.button_id,
                 "action": event.action.value,
-                "session_id": session_manager.current_session.id,
+                "session_id": event.session_id,
             },
-            session_id=session_manager.current_session.id,
+            session_id=event.session_id,
+            timestamp=event.timestamp,
         )
 
-        await prompt_queue.enqueue(request)
+        result = await prompt_queue.enqueue(request)
+        if result is None:
+            logger.warning(
+                f"Prompt not queued for session {event.session_id} - limit reached"
+            )
 
     async def on_session_start(session):
         prompt_queue.clear_session_prompts(session.id)
 
+        tasks = [video_recorder._on_session_start(session)]
+        if config.webpage_recorder.url and webpage_recorder._page:
+            tasks.append(webpage_recorder.on_session_start(session))
+        await asyncio.gather(*tasks)
+
     async def on_session_end(session):
+        if prompt_queue.has_pending_requests(session.id):
+            logger.info(
+                f"Waiting for opencode to complete before ending session {session.id}"
+            )
+            await prompt_queue.wait_for_session_completion(
+                session.id,
+                timeout=config.session.timeout_seconds * 10,
+            )
+
         prompt_queue.clear_session_prompts(session.id)
+
+        await prompt_queue.sync_opencode_history(session.id)
+
+        tasks = [video_recorder._on_session_end(session)]
+        if webpage_recorder.current_recording:
+            tasks.append(webpage_recorder.on_session_end(session))
+        await asyncio.gather(*tasks)
 
     event_emitter.on(EVENT_BUTTON_PRESS, session_manager.handle_button_event)
     event_emitter.on(EVENT_BUTTON_PRESS, on_button_press)
@@ -81,7 +115,17 @@ async def main():
     button_handler.connect()
     video_recorder.start()
 
-    app = create_app(workspace, session_manager)
+    if config.webpage_recorder.url:
+        try:
+            await webpage_recorder.start()
+            await webpage_recorder.load_page(config.webpage_recorder.url)
+            logger.info(
+                f"Webpage recorder initialized for: {config.webpage_recorder.url}"
+            )
+        except Exception as e:
+            logger.warning(f"Failed to initialize webpage recorder: {e}")
+
+    app = create_app(workspace, session_manager, video_recorder)
 
     server = uvicorn.Server(
         uvicorn.Config(
@@ -119,6 +163,8 @@ async def main():
                     pass
     finally:
         video_recorder.stop()
+        if webpage_recorder._playwright:
+            await webpage_recorder.stop()
         button_handler.disconnect()
         logger.info("Server stopped")
 

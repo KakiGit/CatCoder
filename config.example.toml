@@ -1,0 +1,63 @@
+# Button Coder Configuration
+# Copy this file to config.toml and customize for your setup
+
+[server]
+host = "0.0.0.0"                       # Server bind address
+port = 8080                            # Server port
+workspace = "./workspace"              # Where sessions are stored
+
+[mqtt]
+host = "127.0.0.1"                     # MQTT broker address
+port = 1883                            # MQTT broker port
+topic_prefix = "button-coder"          # Topic prefix for all messages
+keepalive = 60                         # Keepalive interval in seconds
+
+[esp32cam]
+stream_url = "http://192.168.1.100:81/stream"    # MJPEG stream URL
+snapshot_url = "http://192.168.1.100/capture"    # Snapshot URL
+pre_buffer_seconds = 10               # Seconds of video to buffer before trigger
+reconnect_delay = 5                   # Seconds to wait between reconnect attempts
+
+[audio]
+directory = "./audio"                  # Directory containing audio files
+default_sound = "default.mp3"         # Default sound to play
+
+[buttons]
+# Map button IDs to meanings and audio cues
+# Each button can be configured with a meaning and associated audio file
+
+[buttons.button_1]
+meaning = "add_element"
+audio = "click.mp3"
+
+[buttons.button_2]
+meaning = "remove_element"
+audio = "delete.mp3"
+
+[buttons.button_3]
+meaning = "change_style"
+audio = "style.mp3"
+
+[buttons.button_4]
+meaning = "confirm"
+audio = "confirm.mp3"
+
+[opencode]
+api_url = "http://localhost:3000"     # OpenCode API endpoint
+max_concurrent_sessions = 1            # Queue processing (serial)
+timeout = 120                          # Seconds per prompt
+retry_attempts = 3                    # Number of retry attempts on failure
+
+[session]
+timeout_seconds = 30                   # End session after 30s of no button presses
+date_format = "%Y%m%d%H%M%S"           # Date format for session IDs
+max_sessions = 100                     # Maximum sessions before cleanup
+
+[remotion]
+output_dir = "./remotion-videos"       # Output directory for rendered videos
+fps = 30                               # Frames per second for video output
+resolution = [1920, 1080]              # Video resolution [width, height]
+
+[webpage_recorder]
+interval = 1                           # Screenshot interval in seconds
+output_format = "png"                  # Screenshot format (png, jpeg)
